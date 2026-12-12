@@ -379,79 +379,157 @@ const betWinGo = async (req, res) => {
   if (typeid == 3) gameJoin = "wingo3";
   if (typeid == 5) gameJoin = "wingo5";
   if (typeid == 10) gameJoin = "wingo10";
-  const [winGoNow] = await connection.query(
-    "SELECT period FROM wingo WHERE status = 0 AND game = ? ORDER BY id DESC LIMIT 1",
-    [gameJoin],
-  );
-  const [user] = await connection.query(
-    "SELECT `phone`, `code`, `invite`, `level`, `money`, `bonus_money` FROM users WHERE token = ? AND veri = 1  LIMIT 1 ",
-    [auth],
-  );
 
-  if (!winGoNow[0] || !user[0] || !isNumber(x) || !isNumber(money)) {
+  if (!isNumber(x) || !isNumber(money)) {
     return res.status(200).json({
       message: "Error!",
       status: true,
     });
   }
 
-  let userInfo = user[0];
-  let period = winGoNow[0].period;
-  let fee = x * money * 0.02;
-  let total = x * money - fee;
-  let timeNow = Date.now();
-  let check = userInfo.money - total;
+  const numX = Number(x);
+  const numMoney = Number(money);
 
-  console.log("fee", fee);
-  console.log("total", total);
-  console.log("check", check);
-  console.log("timeNow", timeNow);
-
-  let date = new Date();
-  let years = formateT(date.getFullYear());
-  let months = formateT(date.getMonth() + 1);
-  let days = formateT(date.getDate());
-  let id_product =
-    years + months + days + Math.floor(Math.random() * 1000000000000000);
-
-  let formatTime = timerJoin();
-
-  let color = "";
-  if (join == "l") {
-    color = "big";
-  } else if (join == "n") {
-    color = "small";
-  } else if (join == "t") {
-    color = "violet";
-  } else if (join == "d") {
-    color = "red";
-  } else if (join == "x") {
-    color = "green";
-  } else if (join == "0") {
-    color = "red-violet";
-  } else if (join == "5") {
-    color = "green-violet";
-  } else if (join % 2 == 0) {
-    color = "red";
-  } else if (join % 2 != 0) {
-    color = "green";
+  if (
+    !Number.isFinite(numX) ||
+    !Number.isFinite(numMoney) ||
+    numX <= 0 ||
+    numMoney <= 0
+  ) {
+    return res.status(200).json({
+      message: "Invalid bet amount",
+      status: false,
+    });
   }
 
-  let checkJoin = "";
+  let conn;
+  try {
+    conn = await connection.getConnection();
+    await conn.beginTransaction();
 
-  if ((!isNumber(join) && join == "l") || join == "n") {
-    checkJoin = `
+    const [winGoNow] = await conn.query(
+      "SELECT period FROM wingo WHERE status = 0 AND game = ? ORDER BY id DESC LIMIT 1",
+      [gameJoin],
+    );
+
+    const [user] = await conn.query(
+      "SELECT `phone`, `code`, `invite`, `level`, `money`, `bonus_money` FROM users WHERE token = ? AND veri = 1 LIMIT 1 FOR UPDATE",
+      [auth],
+    );
+
+    if (!winGoNow[0] || !user[0]) {
+      await conn.rollback();
+      return res.status(200).json({
+        message: "Error!",
+        status: true,
+      });
+    }
+
+    let userInfo = user[0];
+    let currentMoney = Number(userInfo.money);
+    let period = winGoNow[0].period;
+
+    const totalBetMoney = numX * numMoney;
+    let fee = totalBetMoney * 0.02;
+    let total = totalBetMoney - fee;
+    let timeNow = Date.now();
+
+    if (currentMoney < totalBetMoney) {
+      await conn.rollback();
+      return res.status(200).json({
+        message: "The amount is not enough",
+        status: false,
+      });
+    }
+
+    const previous_bonus_money = Number(userInfo.bonus_money) || 0;
+    const isBonusWalletEnabled = process.env.ENABLE_BONUS_MONEY === "true";
+
+    let mainWalletBetMoney = isBonusWalletEnabled
+      ? totalBetMoney * 0.97
+      : totalBetMoney;
+    let bonusWalletBetMoney = isBonusWalletEnabled ? totalBetMoney * 0.03 : 0;
+
+    if (previous_bonus_money < bonusWalletBetMoney) {
+      mainWalletBetMoney = totalBetMoney;
+      bonusWalletBetMoney = 0;
+    }
+
+    if (currentMoney < mainWalletBetMoney) {
+      await conn.rollback();
+      return res.status(200).json({
+        message: "The amount is not enough",
+        status: false,
+      });
+    }
+
+    const [updateResult] = await conn.query(
+      `UPDATE users 
+       SET money = money - ?, total_money = total_money - ?, bonus_money = bonus_money - ? 
+       WHERE token = ? AND veri = 1 AND money >= ? AND bonus_money >= ?`,
+      [
+        mainWalletBetMoney,
+        mainWalletBetMoney,
+        bonusWalletBetMoney,
+        auth,
+        mainWalletBetMoney,
+        bonusWalletBetMoney,
+      ],
+    );
+
+    if (updateResult.affectedRows === 0) {
+      await conn.rollback();
+      return res.status(200).json({
+        message: "The amount is not enough",
+        status: false,
+      });
+    }
+
+    let date = new Date();
+    let years = formateT(date.getFullYear());
+    let months = formateT(date.getMonth() + 1);
+    let days = formateT(date.getDate());
+    let id_product =
+      years + months + days + Math.floor(Math.random() * 1000000000000000);
+
+    let formatTime = timerJoin();
+
+    let color = "";
+    if (join == "l") {
+      color = "big";
+    } else if (join == "n") {
+      color = "small";
+    } else if (join == "t") {
+      color = "violet";
+    } else if (join == "d") {
+      color = "red";
+    } else if (join == "x") {
+      color = "green";
+    } else if (join == "0") {
+      color = "red-violet";
+    } else if (join == "5") {
+      color = "green-violet";
+    } else if (join % 2 == 0) {
+      color = "red";
+    } else if (join % 2 != 0) {
+      color = "green";
+    }
+
+    let checkJoin = "";
+
+    if ((!isNumber(join) && join == "l") || join == "n") {
+      checkJoin = `
         <div data-v-a9660e98="" class="van-image" style="width: 30px; height: 30px;">
             <img src="/images/${join == "n" ? "small" : "big"}.png" class="van-image__img">
         </div>
         `;
-  } else {
-    checkJoin = `
+    } else {
+      checkJoin = `
         <span data-v-a9660e98="">${isNumber(join) ? join : ""}</span>
         `;
-  }
+    }
 
-  let result = `
+    let result = `
     <div data-v-a9660e98="" issuenumber="${period}" addtime="${formatTime}" rowid="1" class="hb">
         <div data-v-a9660e98="" class="item c-row">
             <div data-v-a9660e98="" class="result">
@@ -472,47 +550,8 @@ const betWinGo = async (req, res) => {
     </div>
     `;
 
-  function timerJoin(params = "", addHours = 0) {
-    let date = "";
-    if (params) {
-      date = new Date(Number(params));
-    } else {
-      date = new Date();
-    }
+    let checkTime = timerJoin(date.getTime());
 
-    date.setHours(date.getHours() + addHours);
-
-    let years = formateT(date.getFullYear());
-    let months = formateT(date.getMonth() + 1);
-    let days = formateT(date.getDate());
-
-    let hours = date.getHours() % 12;
-    hours = hours === 0 ? 12 : hours;
-    let ampm = date.getHours() < 12 ? "AM" : "PM";
-
-    let minutes = formateT(date.getMinutes());
-    let seconds = formateT(date.getSeconds());
-
-    return (
-      years +
-      "-" +
-      months +
-      "-" +
-      days +
-      " " +
-      hours +
-      ":" +
-      minutes +
-      ":" +
-      seconds +
-      " " +
-      ampm
-    );
-  }
-
-  let checkTime = timerJoin(date.getTime());
-
-  if (check >= 0) {
     const sql = `INSERT INTO minutes_1 SET 
         id_product = ?,
         phone = ?,
@@ -529,7 +568,8 @@ const betWinGo = async (req, res) => {
         status = ?,
         today = ?,
         time = ?`;
-    await connection.query(sql, [
+
+    await conn.query(sql, [
       id_product,
       userInfo.phone,
       userInfo.code,
@@ -537,7 +577,7 @@ const betWinGo = async (req, res) => {
       period,
       userInfo.level,
       total,
-      x,
+      numX,
       fee,
       0,
       gameJoin,
@@ -547,33 +587,14 @@ const betWinGo = async (req, res) => {
       timeNow,
     ]);
 
-    const previous_bonus_money = userInfo.bonus_money;
-
-    const totalBetMoney = money * x;
-
-    const isBonusWalletEnabled = process.env.ENABLE_BONUS_MONEY === "true";
-
-    let mainWalletBetMoney = isBonusWalletEnabled
-      ? totalBetMoney * 0.97
-      : totalBetMoney;
-    let bonusWalletBetMoney = isBonusWalletEnabled ? totalBetMoney * 0.03 : 0;
-
-    if (!(previous_bonus_money >= bonusWalletBetMoney)) {
-      mainWalletBetMoney = totalBetMoney;
-      bonusWalletBetMoney = 0;
-    }
-
-    await connection.query(
-      "UPDATE users SET money = money - ?, total_money = total_money - ?, bonus_money = bonus_money - ? WHERE token = ?",
-      [mainWalletBetMoney, mainWalletBetMoney, bonusWalletBetMoney, auth],
-    );
-
-    const [users] = await connection.query(
-      "SELECT `money`, `bonus_money`, `level` FROM users WHERE token = ? AND veri = 1  LIMIT 1 ",
+    const [users] = await conn.query(
+      "SELECT `money`, `bonus_money`, `level` FROM users WHERE token = ? AND veri = 1 LIMIT 1",
       [auth],
     );
 
-    // rosesPlus(auth, money * x);
+    await conn.commit();
+
+    // rosesPlus(auth, totalBetMoney);
 
     return res.status(200).json({
       message: "Successful bet",
@@ -583,13 +604,18 @@ const betWinGo = async (req, res) => {
       money: users[0].money,
       bonus_money: users[0].bonus_money,
     });
-  } else {
-    return res.status(200).json({
-      message: "The amount is not enough",
+  } catch (error) {
+    if (conn) await conn.rollback();
+    console.error("betWinGo error:", error);
+    return res.status(500).json({
+      message: "Internal server error",
       status: false,
     });
+  } finally {
+    if (conn) conn.release();
   }
 };
+
 const listOrderOld = async (req, res) => {
   let { typeid, pageno, pageto } = req.body;
 
